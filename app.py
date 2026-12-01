@@ -97,6 +97,22 @@ def limpiar_radiacion_visual(df):
         )
         df_rad[col] = s_limpia
 
+    if "uv_light" in df_rad.columns:
+        s_uv = pd.to_numeric(df_rad["uv_light"], errors="coerce")
+        inval_neg = s_uv < 0
+        s_uv_pos = s_uv.mask(s_uv <= 0)
+        med_uv = s_uv_pos.rolling(window=11, center=True, min_periods=2).median()
+
+        es_dia_uv = med_uv > 15
+        if "vis_light" in df_rad.columns:
+            es_dia_uv = es_dia_uv & (pd.to_numeric(df_rad["vis_light"], errors="coerce") > 290)
+
+        inval_uv = inval_neg | (es_dia_uv.fillna(False) & (s_uv.fillna(0) < (med_uv * 0.15)))
+        total_filtrados += int(inval_uv.sum())
+        df_rad["uv_light"] = s_uv.mask(inval_uv).interpolate(
+            method="linear", limit=4, limit_area="inside"
+        )
+
     return df_rad, total_filtrados
 
 # ==========================================================
