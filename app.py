@@ -1,4 +1,4 @@
-import io
+﻿import io
 import math
 import json
 import time
@@ -65,6 +65,39 @@ def evaluar_control_calidad_lluvia(row):
         return True
 
     return False
+
+
+def limpiar_radiacion_visual(df):
+    """
+    Filtra caídas espurias de lectura en canales ópticos (vis_light, ir_light)
+    sin alterar variaciones reales por nubosidad.
+    - Descarta valores <= 0 (imposibles por el offset oscuro ~250 del SI1145).
+    - Descarta desplomes extremos aislados (< 15% de la mediana móvil de 7 min
+      cuando el nivel base supera 400 cuentas), preservando caídas por nubes.
+    - Interpola linealmente huecos cortos (hasta 3 muestras) para continuidad visual.
+    """
+    df_rad = df.copy()
+    total_filtrados = 0
+
+    for col in ["vis_light", "ir_light"]:
+        if col not in df_rad.columns:
+            continue
+        s = pd.to_numeric(df_rad[col], errors="coerce")
+        inval_cero = s <= 0
+        s_sin_ceros = s.mask(inval_cero)
+
+        med_local = s_sin_ceros.rolling(window=7, center=True, min_periods=3).median()
+        inval_desplome = (med_local > 400) & (s_sin_ceros < (med_local * 0.15))
+
+        mascara_error = inval_cero | inval_desplome.fillna(False)
+        total_filtrados += int(mascara_error.sum())
+
+        s_limpia = s.mask(mascara_error).interpolate(
+            method="linear", limit=3, limit_area="inside"
+        )
+        df_rad[col] = s_limpia
+
+    return df_rad, total_filtrados
 
 # ==========================================================
 # EVAPOTRANSPIRACIÓN (ET₀) Y BALANCE HÍDRICO
@@ -954,10 +987,19 @@ with tabs[2]:
         st.warning("No se encontró el registro de presión.")
 
 with tabs[3]:
-    cols_luz = [c for c in ["vis_light", "uv_light", "ir_light"] if c in df.columns]
-    etiquetas_luz = ["Luz Visible", "Radiación UV", "Infrarrojo"]
-    if cols_luz:
-        st.pyplot(grafico_linea(df, cols_luz, etiquetas_luz[:len(cols_luz)], "Sensores de Radiación e Irradiancia", "Cuentas (u.a.)", fecha_iso))
+    mapa_luz = [
+        ("vis_light", "Luz Visible"),
+        ("uv_light", "Radiación UV"),
+        ("ir_light", "Infrarrojo"),
+    ]
+    pares_luz = [(c, lbl) for c, lbl in mapa_luz if c in df.columns]
+    if pares_luz:
+        df_rad, n_filtrados_rad = limpiar_radiacion_visual(df)
+        cols_luz = [c for c, _ in pares_luz]
+        etiquetas_luz = [lbl for _, lbl in pares_luz]
+        st.pyplot(grafico_linea(df_rad, cols_luz, etiquetas_luz, "Sensores de Radiación e Irradiancia", "Cuentas (u.a.)", fecha_iso))
+        if n_filtrados_rad > 0:
+            st.caption(f"Filtro de calidad aplicado: {n_filtrados_rad} lectura(s) espuria(s) (caídas a 0 o errores aislados de sensor) suavizada(s) sin alterar variaciones por nubosidad.")
     else:
         st.warning("No se encontraron registros de radiación.")
 
